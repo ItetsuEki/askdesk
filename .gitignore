@@ -1,0 +1,31 @@
+# 密钥：绝对不能进 Git
+.env
+.env.*
+!.env.example
+
+# 数据：体积大、可重建，不进 Git
+data/uploads/*
+data/chunks/*
+data/logs.jsonl
+out/*
+!out/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 编辑器 / 系统
+.DS_Store
+.idea/
+.vscode/
+
+# runtime logs (contains user questions)
+data/logs/*
+
+.venv-clean/
+
+# release artifacts
+*.tgz
+*.zip

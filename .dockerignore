@@ -1,0 +1,11 @@
+.git
+.venv
+.venv-clean
+__pycache__
+*.pyc
+out
+docs
+samples
+data/logs
+data/uploads
+.env

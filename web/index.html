@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f7f8fa">
+  <title>AskDesk 售后助手</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --brand: #0ea5a4;
+      --brand-dark: #116966;
+      --bg: #f7f8fa;
+      --text: #192b30;
+      --muted: #54676d;
+      --line: #dce6e8;
+      --radius: 12px;
+      --width: 720px;
+      font-family: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); }
+    button, input { font: inherit; }
+    button, summary { cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--brand-dark); outline-offset: 3px; }
+    .wrap { width: 100%; max-width: var(--width); margin-inline: auto; }
+    /* 对话和说明内容分别滚动，输入栏留在可见视口的底部。 */
+    .app { height: 100vh; height: var(--app-height, 100dvh); display: flex; flex-direction: column; overflow: hidden; }
+    .shop-layout { display: flex; flex: 1; flex-direction: column; width: 100%; min-height: 0; margin-inline: auto; }
+    /* 给输入栏和对话区内边距留出空间，手机键盘顶起页面时先缩小说明卡。 */
+    .chat-layout { display: flex; flex: 1 0 calc(118px + env(safe-area-inset-bottom)); flex-direction: column; min-width: 0; min-height: 0; }
+    .about-slot { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .about { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; margin-top: 8px; padding: 16px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; font-size: 13px; line-height: 1.7; }
+    .about-heading { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; }
+    .about-heading h2 { margin: 0; font-size: 16px; line-height: 1.3; }
+    .about-toggle { padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--brand-dark); background: #f0faf8; }
+    .about-summary { flex: none; margin: 4px 0 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .about-panel { display: none; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; }
+    .about.is-expanded .about-summary { display: none; }
+    .about.is-expanded .about-panel { display: block; max-height: min(260px, calc(var(--app-height, 100dvh) * .34)); }
+    .about h3 { margin: 12px 0 4px; color: #384a50; font-size: 13px; }
+    .about h3 span { color: var(--brand-dark); }
+    .about dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 8px; margin: 0; }
+    .about dt::before { content: "· "; }
+    .about dd { margin: 0; }
+    .about-panel p { margin: 0; }
+    .about-panel .about-note { margin-top: 12px; color: var(--muted); font-size: 12px; }
+    @media (min-width: 900px) {
+      .shop-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 24px; max-width: 1100px; }
+      .about-slot { display: contents; }
+      .about { position: sticky; top: 12px; align-self: start; max-height: calc(100% - 24px); margin-block: 12px; }
+      .about-toggle, .about-summary { display: none; }
+      .about-panel, .about.is-expanded .about-panel { display: block; max-height: none; }
+    }
+    .topbar { flex: none; background: #fff; border-bottom: 1px solid var(--line); }
+    .brand { display: flex; align-items: center; gap: 14px; padding: 20px 16px; }
+    .mark { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: var(--radius); background: var(--brand); }
+    .mark span { position: relative; width: 21px; height: 15px; border: 2px solid #073b3b; border-radius: 5px; }
+    .mark span::before { content: ""; position: absolute; width: 4px; height: 4px; border-left: 2px solid #073b3b; border-bottom: 2px solid #073b3b; left: 3px; bottom: -5px; transform: skewY(-27deg); background: var(--brand); }
+    .mark span::after { content: ""; position: absolute; width: 9px; height: 2px; background: #073b3b; left: 4px; top: 5px; border-radius: 2px; }
+    h1 { margin: 0; font-size: clamp(19px, 3vw, 24px); line-height: 1.25; letter-spacing: -.025em; }
+    .subtitle { margin: 5px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+    main { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; padding: 22px 16px 20px; }
+    .suggestions { padding: 16px; border: 1px solid #deecea; border-radius: var(--radius); background: #f0faf8; }
+    .suggestions h2 { margin: 0 0 12px; color: var(--brand-dark); font-size: 13px; font-weight: 700; }
+    .suggestion-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+    .suggestion-buttons button { min-height: 40px; padding: 7px 11px; border: 1px solid #cde3e0; border-radius: var(--radius); background: #fff; color: #254f50; font-size: 14px; text-align: left; }
+    .suggestion-buttons button:hover:not(:disabled) { border-color: var(--brand); background: #f5fffe; }
+    .conversation { display: grid; gap: 14px; margin-top: 21px; }
+    .message { width: fit-content; max-width: 91%; padding: 12px 15px; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; }
+    .message.user { justify-self: end; background: #dff4f1; border-color: #cdeae5; border-bottom-right-radius: 4px; }
+    .message.assistant { justify-self: start; border-bottom-left-radius: 4px; }
+    .answer { margin: 0; white-space: pre-wrap; }
+    .waiting { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+    .dots { display: inline-flex; gap: 4px; }
+    .dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--brand-dark); animation: pulse 1.15s infinite; }
+    .dots i:nth-child(2) { animation-delay: .15s; }
+    .dots i:nth-child(3) { animation-delay: .3s; }
+    @keyframes pulse { 0%, 60%, 100% { opacity: .3; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
+    .stream-cursor { color: var(--brand-dark); animation: blink .95s step-end infinite; }
+    @keyframes blink { 50% { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .dots i, .stream-cursor { animation: none; } }
+    .refused { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+    sup { line-height: 0; }
+    .citation-link { margin: 0 1px; padding: 1px 3px; border: 0; border-radius: 4px; color: var(--brand-dark); background: #e6f6f4; font-size: 11px; font-weight: 700; }
+    .sources { margin-top: 12px; padding-top: 10px; border-top: 1px solid #edf1f2; }
+    .sources h3 { margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+    .source { background: #f8fafb; border: 1px solid #e3eaed; border-radius: var(--radius); }
+    .source + .source { margin-top: 6px; }
+    .source summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; padding: 6px 10px; font-size: 13px; color: #2b5253; list-style: none; }
+    .source summary::-webkit-details-marker { display: none; }
+    .source summary::after { content: "+"; flex: none; color: var(--brand-dark); font-size: 16px; }
+    .source[open] summary::after { content: "−"; }
+    .source p { margin: 0; border-top: 1px solid #e3eaed; padding: 9px 10px; color: var(--muted); font-size: 13px; white-space: pre-wrap; }
+    .composer { flex: none; border-top: 1px solid var(--line); background: #fff; padding-bottom: env(safe-area-inset-bottom); }
+    .composer form { display: flex; gap: 8px; padding: 12px 16px; }
+    .field { width: 100%; min-width: 0; border: 1px solid #cbd9dc; border-radius: var(--radius); color: var(--text); background: #fff; padding: 10px 12px; font-size: 16px; }
+    .field::placeholder { color: #62777b; }
+    .action { flex: none; min-height: 44px; padding: 8px 16px; border: 1px solid transparent; border-radius: var(--radius); background: var(--brand); color: #082d30; font-weight: 700; }
+    .action:hover:not(:disabled) { background: #18b4b1; }
+    button:disabled { opacity: .55; cursor: default; }
+    #send:disabled { opacity: .5; cursor: not-allowed; }
+    dialog { width: min(388px, calc(100% - 32px)); max-height: calc(100% - 32px); border: 1px solid var(--line); border-radius: var(--radius); background: #fff; color: var(--text); padding: 24px; box-shadow: 0 18px 56px #0b38362b; }
+    dialog::backdrop { background: #15313366; }
+    dialog h2 { margin: 0 0 6px; font-size: 20px; }
+    dialog p { margin: 0 0 16px; font-size: 14px; color: var(--muted); }
+    dialog label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 700; }
+    dialog .action { width: 100%; margin-top: 14px; }
+    dialog .password-error { margin: 6px 0 0; color: #a92632; }
+    dialog .password-error:empty { display: none; }
+    @media (min-width: 600px) {
+      .brand, main, .composer form { padding-inline: 24px; }
+      main { padding-top: 28px; }
+      .suggestions { padding: 18px 20px; }
+      .message { max-width: 85%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="wrap brand">
+        <div class="mark" aria-hidden="true"><span></span></div>
+        <div>
+          <h1>AskDesk 售后助手</h1>
+          <p class="subtitle">问一句就出答案，并标注出自哪份文档</p>
+        </div>
+      </div>
+    </header>
+    <div class="shop-layout">
+      <div class="about-slot">
+        <aside class="about" aria-labelledby="about-title">
+          <div class="about-heading">
+            <h2 id="about-title">关于本店</h2>
+            <button class="about-toggle" type="button" aria-expanded="false" aria-controls="about-panel">展开 ▾</button>
+          </div>
+          <p class="about-summary">收录 40 份产品与售后文档、约 260 个知识块。</p>
+          <div id="about-panel" class="about-panel" tabindex="0" role="region" aria-labelledby="about-title">
+            <h3><span aria-hidden="true">▍</span>主营商品</h3>
+            <dl>
+              <dt>蓝牙耳机</dt><dd>AD-200 标准版 / AD-300 Pro</dd>
+              <dt>充电底座</dt><dd>CB-100</dd>
+              <dt>耳机配件</dt><dd>耳帽（S/M/L）、充电线、包装备件</dd>
+            </dl>
+            <h3><span aria-hidden="true">▍</span>这些都能问我</h3>
+            <dl>
+              <dt>保修与价保</dt><dd>整机/电池期限、2027 新政、大促价保</dd>
+              <dt>退换货</dt><dd>7 天无理由、拆封后怎么算、运费谁出</dd>
+              <dt>寄修与维修</dt><dd>寄修地址、保外报价、复检周期</dd>
+              <dt>物流与签收</dt><dd>发货时效、改地址、丢件查件</dd>
+              <dt>发票与支付</dt><dd>普票/专票、补开、企业采购、退款到账</dd>
+              <dt>故障排查</dt><dd>单耳无声、蓝牙断连、音量小、充电异常、底座无灯</dd>
+            </dl>
+            <h3><span aria-hidden="true">▍</span>关于这个助手</h3>
+            <p>收录 40 份产品与售后文档、约 260 个知识块。<br>回答会标注出处；资料里没有的，会转人工客服。</p>
+            <p class="about-note">示例数据，用于产品演示。</p>
+          </div>
+        </aside>
+      </div>
+      <div class="chat-layout">
+        <main class="wrap" id="workspace">
+          <section class="suggestions" aria-labelledby="suggestions-title">
+            <h2 id="suggestions-title">试试这样问</h2>
+            <div class="suggestion-buttons">
+              <button type="button">电池保修多久</button>
+              <button type="button">寄修地址是哪里</button>
+              <button type="button">延保多少钱</button>
+            </div>
+          </section>
+          <div class="conversation" id="conversation" role="log" aria-label="问答记录" aria-live="polite"></div>
+        </main>
+        <footer class="composer">
+          <form class="wrap" id="composer">
+            <input class="field" id="question" type="text" aria-label="问题" placeholder="输入你的售后问题" enterkeyhint="send" autocomplete="off" required>
+            <button class="action" id="send" type="submit" disabled>发送</button>
+          </form>
+        </footer>
+      </div>
+    </div>
+  </div>
+  <dialog id="password-dialog" aria-labelledby="password-title">
+    <form id="password-form">
+      <h2 id="password-title">输入访问口令</h2>
+      <p>这是连接售后问答服务所需的访问口令。</p>
+      <label for="password">访问口令</label>
+      <input class="field" id="password" type="password" aria-describedby="password-error" autocomplete="current-password" autofocus required>
+      <p class="password-error" id="password-error" role="alert"></p>
+      <button class="action" type="submit">继续</button>
+    </form>
+  </dialog>
+
+  <script>
+    // 脚本只切换卡片状态，桌面和手机上的显隐交给媒体查询。
+    const about = document.querySelector('.about');
+    const aboutToggle = about.querySelector('.about-toggle');
+    aboutToggle.addEventListener('click', () => {
+      const expanded = about.classList.toggle('is-expanded');
+      aboutToggle.setAttribute('aria-expanded', String(expanded));
+      aboutToggle.textContent = expanded ? '收起 ▴' : '展开 ▾';
+    });
+  </script>
+  <script src="/static/chat.js"></script>
+</body>
+</html>

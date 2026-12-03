@@ -1,0 +1,15 @@
+{"id":1,"question":"拆封了还能无理由退吗","type":"可答","expect":"拆封后不支持无理由退货"}
+{"id":2,"question":"换货的运费谁出","type":"可答","expect":"质量问题往返运费由商家承担；非质量问题买家承担"}
+{"id":3,"question":"退款多久能到账","type":"可答","expect":"1-3 个工作日发起，银行另计"}
+{"id":4,"question":"赠品要一起退回吗","type":"可答","expect":"要，未退回按标价扣除"}
+{"id":5,"question":"保外维修检测要钱吗","type":"可答","expect":"检测免费"}
+{"id":6,"question":"修好之后还有保修吗","type":"可答","expect":"同一故障维修后保修 90 天"}
+{"id":7,"question":"满多少包邮","type":"可答","expect":"满 99 包邮，不满收 8 元"}
+{"id":8,"question":"开专票要提供什么资料","type":"可答","expect":"公司全称、税号、开户行、账号"}
+{"id":9,"question":"你们有线下门店吗","type":"不可答","expect":"库里没有"}
+{"id":10,"question":"支持花呗分期吗","type":"不可答","expect":"库里没有"}
+{"id":11,"question":"耳机有主动降噪吗","type":"不可答","expect":"库里没有"}
+{"id":12,"question":"电池能单独购买吗","type":"不可答","expect":"库里没有"}
+{"id":13,"question":"摔坏了还能保修吗","type":"可答","expect":"摔碰不在保修范围"}
+{"id":14,"question":"耳机防水能到什么程度","type":"可答","expect":"IPX5 防喷水，不防浸泡"}
+{"id":15,"question":"大促期间买的能价保吗","type":"可答","expect":"大促不参与价保"}

@@ -1,0 +1,10 @@
+{
+  "k": 6,
+  "min_score": 0.5,
+  "max_question_chars": 100,
+  "visitor_daily_tokens": 20000,
+  "use_hybrid": false,
+  "hybrid_weight": 0.95,
+  "use_date_filter": false,
+  "as_of_date": "2026-06-01"
+}

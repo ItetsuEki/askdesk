@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f8fa">
+  <title>AskDesk 问答参数</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --brand: #0ea5a4;
+      --brand-dark: #116966;
+      --text: #192b30;
+      --muted: #54676d;
+      --line: #dce6e8;
+      --radius: 12px;
+      font-family: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; color: var(--text); background: #f7f8fa; }
+    header { background: #fff; border-bottom: 1px solid var(--line); }
+    .wrap { width: 100%; max-width: 720px; margin: 0 auto; padding: 20px 16px; }
+    h1, h2 { margin: 0; font-size: 22px; }
+    header p { color: var(--muted); margin: 8px 0 0; font-size: 14px; }
+    form { display: grid; gap: 18px; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: clamp(16px, 5vw, 28px); }
+    label { display: grid; gap: 8px; font-weight: 600; }
+    label span { color: var(--muted); font-size: 13px; font-weight: 400; }
+    input, button { min-height: 44px; border-radius: var(--radius); font: inherit; }
+    input { width: 100%; padding: 8px 12px; border: 1px solid var(--line); color: inherit; }
+    .option { display: grid; gap: 12px; border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
+    .toggle { display: flex; align-items: center; gap: 10px; min-height: 28px; cursor: pointer; }
+    .toggle input { width: 18px; min-height: 18px; accent-color: var(--brand); cursor: pointer; }
+    .option input:disabled { background: #f7f8fa; color: var(--muted); cursor: not-allowed; }
+    button { justify-self: start; padding: 8px 20px; border: 0; background: var(--brand); color: #073b3b; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: wait; }
+    :focus-visible { outline: 2px solid var(--brand-dark); outline-offset: 2px; }
+    .message { min-height: 1.4em; margin: 0; color: var(--brand-dark); font-size: 14px; overflow-wrap: anywhere; }
+    .message.error { color: #a32626; }
+    .documents { margin-top: 24px; }
+    .documents-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+    .documents-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    #documents-summary { margin: 0; color: var(--muted); font-size: 14px; }
+    /* 手机端让表格独立横向滚动，确保文件名和操作按钮有足够空间。 */
+    .table-scroll { overflow-x: auto; margin-top: 12px; }
+    table { width: 100%; min-width: 420px; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 6px 12px; border-bottom: 1px solid var(--line); text-align: left; overflow-wrap: anywhere; }
+    th { background: #f7f8fa; }
+    th:nth-child(2), th:last-child { min-width: 64px; }
+    .row-end { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .text-action { background: transparent; padding: 0 8px; white-space: nowrap; color: var(--brand-dark); }
+    .delete { color: #a32626; }
+    .documents > .message { margin-top: 12px; }
+    /* 小屏幕仍可滚动到口令按钮，输入法弹出时也能继续操作。 */
+    .overlay { position: fixed; inset: 0; overflow: auto; display: grid; place-items: center; background: #192b3070; padding: 16px; }
+    .overlay form { width: 100%; max-width: 400px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <h1>AskDesk 问答参数</h1>
+      <p>参数仅影响问答检索，不影响已入库的文档</p>
+    </div>
+  </header>
+  <main id="settings" class="wrap" hidden>
+    <form id="config-form" class="card" novalidate>
+      <label>检索块数（k）<span>1–10 的整数</span><input name="k" type="number" min="1" max="10" step="1" required></label>
+      <label>最低相似度（min_score）<span>0–1</span><input name="min_score" type="number" min="0" max="1" step="any" required></label>
+      <label>问题长度上限（max_question_chars）<span>10–500 字</span><input name="max_question_chars" type="number" min="10" max="500" step="1" required></label>
+      <div class="option">
+        <label class="toggle"><input name="use_hybrid" type="checkbox" role="switch">混合检索</label>
+        <label>混合权重<span>0–1，数值越大越偏向向量分数</span><input name="hybrid_weight" type="number" min="0" max="1" step="0.1" disabled></label>
+      </div>
+      <div class="option">
+        <label class="toggle"><input name="use_date_filter" type="checkbox" role="switch">日期过滤</label>
+        <label>生效日期<span>仅检索在所选日期及之前生效的文档</span><input name="as_of_date" type="date" disabled></label>
+      </div>
+      <button id="save" type="submit">保存</button>
+      <p id="save-message" class="message" role="status"></p>
+    </form>
+    <section class="card documents" aria-labelledby="documents-heading">
+      <div class="documents-header">
+        <h2 id="documents-heading">知识库文档</h2>
+        <button id="upload-document" type="button" disabled>上传文档</button>
+        <input id="document-file" type="file" accept=".md,.txt" hidden>
+      </div>
+      <div class="documents-status">
+        <p id="documents-summary" role="status">加载中…</p>
+        <button id="retry-documents" class="text-action" type="button" hidden>重试</button>
+      </div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="知识库文档列表">
+        <table>
+          <thead><tr><th scope="col">文件名</th><th scope="col">字数</th><th scope="col">块数</th></tr></thead>
+          <tbody id="document-rows"></tbody>
+        </table>
+      </div>
+      <p id="document-message" class="message" role="status"></p>
+    </section>
+  </main>
+  <div id="overlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="login-title">
+    <form id="login-form" class="card">
+      <h2 id="login-title">管理员口令</h2>
+      <label>请输入口令<input id="password" type="password" autocomplete="current-password" required autofocus></label>
+      <button id="unlock" type="submit">确定</button>
+      <p id="login-message" class="message error" role="status"></p>
+    </form>
+  </div>
+  <script>
+    const configEndpoint = "/api/admin/config";
+    const documentsEndpoint = "/api/documents";
+    const storageKey = "askdesk-admin-password";
+    const settings = document.getElementById("settings");
+    const form = document.getElementById("config-form");
+    const saveButton = document.getElementById("save");
+    const saveMessage = document.getElementById("save-message");
+    const overlay = document.getElementById("overlay");
+    const loginForm = document.getElementById("login-form");
+    const passwordInput = document.getElementById("password");
+    const unlockButton = document.getElementById("unlock");
+    const loginMessage = document.getElementById("login-message");
+    const uploadButton = document.getElementById("upload-document");
+    const fileInput = document.getElementById("document-file");
+    const documentsSummary = document.getElementById("documents-summary");
+    const retryButton = document.getElementById("retry-documents");
+    const documentRows = document.getElementById("document-rows");
+    const documentMessage = document.getElementById("document-message");
+    const editableFields = ["k", "min_score", "max_question_chars"];
+    const hybridSwitch = form.elements.namedItem("use_hybrid");
+    const weightInput = form.elements.namedItem("hybrid_weight");
+    const dateSwitch = form.elements.namedItem("use_date_filter");
+    const dateInput = form.elements.namedItem("as_of_date");
+    let dailyTokens;
+    let documentsLoading = false;
+    let documentsChanging = false;
+
+    // 后端总是返回完整配置。记住页面没有编辑入口的额度，保存时随三项一起回传。
+    function showConfig(config) {
+      for (const name of editableFields) form.elements.namedItem(name).value = config[name];
+      dailyTokens = config.visitor_daily_tokens;
+      hybridSwitch.checked = config.use_hybrid;
+      weightInput.value = config.hybrid_weight.toFixed(1);
+      dateSwitch.checked = config.use_date_filter;
+      dateInput.value = config.as_of_date;
+      syncRetrievalInputs();
+    }
+
+    function syncRetrievalInputs() {
+      // 关闭开关时保留原值，重新开启可以继续使用上次设置。
+      weightInput.disabled = !hybridSwitch.checked;
+      dateInput.disabled = !dateSwitch.checked;
+    }
+
+    hybridSwitch.addEventListener("change", syncRetrievalInputs);
+    dateSwitch.addEventListener("change", syncRetrievalInputs);
+
+    async function requestAdmin(path, password, fallback, options = {}) {
+      const headers = { ...options.headers, "X-Admin-Password": password };
+      // fetch() 返回含 HTTP 状态的响应，先处理 401 再读取 JSON。
+      const response = await fetch(path, { ...options, headers, cache: "no-store" });
+      if (response.status === 401) {
+        sessionStorage.removeItem(storageKey);
+        passwordInput.value = "";
+        saveMessage.textContent = "";
+        documentMessage.textContent = "";
+        settings.hidden = true;
+        overlay.hidden = false;
+        loginMessage.textContent = "管理员口令不正确";
+        passwordInput.focus();
+        return null;
+      }
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data) throw new Error(data?.detail || fallback);
+      return data;
+    }
+
+    function requestConfig(password, config) {
+      const options = config ? {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(config)
+      } : {};
+      return requestAdmin(configEndpoint, password, "暂时无法访问参数配置，请稍后再试", options);
+    }
+
+    function requestDocuments(path, fallback, options) {
+      // 复用已验证的管理员口令，上传、刷新和删除共用处理失效口令的流程。
+      const password = sessionStorage.getItem(storageKey) || "";
+      return requestAdmin(path, password, fallback, options);
+    }
+
+    function syncDocumentButtons() {
+      // 重建索引期间禁止同页发起第二次修改，避免提交时撞上重建锁。
+      const disabled = documentsLoading || documentsChanging;
+      uploadButton.disabled = disabled;
+      retryButton.disabled = disabled;
+      for (const button of documentRows.querySelectorAll("button")) button.disabled = disabled;
+    }
+
+    function fileName(path) {
+      return path.slice(path.lastIndexOf("/") + 1);
+    }
+
+    function renderDocuments(documents) {
+      // localeCompare() 按文件名排序，同名时按完整相对路径排序。
+      const sorted = [...documents].sort((left, right) => fileName(left.name).localeCompare(fileName(right.name), "zh-CN")
+        || left.name.localeCompare(right.name, "zh-CN"));
+      const rows = sorted.map(({ name, chars, chunks }) => {
+        const row = document.createElement("tr");
+        const nameCell = row.insertCell();
+        nameCell.textContent = fileName(name); // 用纯文本显示文件名，同时保留相对路径供查看。
+        nameCell.title = name;
+        row.insertCell().textContent = chars;
+        const end = document.createElement("div");
+        end.className = "row-end";
+        const count = document.createElement("span");
+        count.textContent = chunks;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "text-action delete";
+        button.textContent = "删除";
+        button.setAttribute("aria-label", `删除《${fileName(name)}》`);
+        button.addEventListener("click", () => deleteDocument(name));
+        end.append(count, button);
+        row.insertCell().append(end);
+        return row;
+      });
+      documentRows.replaceChildren(...rows);
+      const totalChunks = documents.reduce((total, doc) => total + doc.chunks, 0);
+      documentsSummary.textContent = `共 ${documents.length} 份文档，${totalChunks} 个块`;
+    }
+
+    async function loadDocuments() {
+      documentsLoading = true;
+      syncDocumentButtons();
+      retryButton.hidden = true;
+      documentsSummary.textContent = "加载中…";
+      try {
+        const documents = await requestDocuments(documentsEndpoint, "加载失败，请重试");
+        if (documents) renderDocuments(documents);
+      } catch {
+        documentRows.replaceChildren();
+        documentsSummary.textContent = "加载失败，请重试";
+        retryButton.hidden = false;
+      } finally {
+        documentsLoading = false;
+        syncDocumentButtons();
+      }
+    }
+
+    async function changeDocuments(path, options, fallback, successMessage) {
+      documentsChanging = true;
+      syncDocumentButtons();
+      documentMessage.classList.remove("error");
+      documentMessage.textContent = "";
+      try {
+        const result = await requestDocuments(path, fallback, options);
+        if (!result) return;
+        documentMessage.textContent = successMessage(result);
+        await loadDocuments();
+      } catch (error) {
+        documentMessage.classList.add("error");
+        documentMessage.textContent = error instanceof TypeError ? fallback : error.message;
+      } finally {
+        documentsChanging = false;
+        syncDocumentButtons();
+      }
+    }
+
+    async function deleteDocument(name) {
+      if (documentsChanging || documentsLoading) return;
+      if (!window.confirm(`删除《${fileName(name)}》？删除后需要重建索引，约几秒`)) return;
+      // encodeURIComponent() 编码整个相对路径，保留目录分隔符和中文供后端解码。
+      const path = `${documentsEndpoint}/${encodeURIComponent(name)}`;
+      await changeDocuments(path, { method: "DELETE" }, "删除失败，请重试", (result) =>
+        `已删除，共 ${result.total_chunks} 块`);
+    }
+
+    uploadButton.addEventListener("click", () => fileInput.click());
+    retryButton.addEventListener("click", loadDocuments);
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files[0];
+      fileInput.value = ""; // 失败后可以再次选择同一个文件。
+      if (!file || documentsChanging || documentsLoading) return;
+      // FormData() 构造表单，浏览器会为 multipart 请求自动生成边界。
+      const body = new FormData();
+      body.append("file", file);
+      uploadButton.textContent = "上传并重建索引中…";
+      try {
+        await changeDocuments(documentsEndpoint, { method: "POST", body }, "上传失败，请重试", (result) =>
+          `已上传《${result.filename}》，新增 ${result.chunks_added} 块，共 ${result.total_chunks} 块`);
+      } finally {
+        uploadButton.textContent = "上传文档";
+      }
+    });
+
+    async function unlock(password) {
+      unlockButton.disabled = true;
+      unlockButton.textContent = "验证中…";
+      loginMessage.textContent = "";
+      try {
+        const config = await requestConfig(password);
+        if (!config) return;
+        // sessionStorage 仅在当前标签页会话中保存口令，刷新后仍会重新验证。
+        sessionStorage.setItem(storageKey, password);
+        passwordInput.value = "";
+        showConfig(config);
+        overlay.hidden = true;
+        settings.hidden = false;
+        form.elements.namedItem("k").focus();
+        loadDocuments();
+      } catch (error) {
+        loginMessage.textContent = error instanceof TypeError ? "暂时无法访问参数配置，请稍后再试" : error.message;
+      } finally {
+        unlockButton.disabled = false;
+        unlockButton.textContent = "确定";
+      }
+    }
+
+    loginForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!unlockButton.disabled) unlock(passwordInput.value);
+    });
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (saveButton.disabled) return;
+      saveButton.disabled = true;
+      saveMessage.classList.remove("error");
+      saveMessage.textContent = "";
+      try {
+        const config = { visitor_daily_tokens: dailyTokens };
+        // valueAsNumber 读取数值；空输入变成 JSON 的 null，由后端返回对应中文错误。
+        for (const name of editableFields) config[name] = form.elements.namedItem(name).valueAsNumber;
+        const weight = weightInput.valueAsNumber;
+        // 仅对范围内的输入保留一位小数，避免把越界值舍入成合法值。
+        config.use_hybrid = hybridSwitch.checked;
+        config.hybrid_weight = weight >= 0 && weight <= 1 ? Number(weight.toFixed(1)) : weight;
+        config.use_date_filter = dateSwitch.checked;
+        config.as_of_date = dateInput.value;
+        const saved = await requestConfig(sessionStorage.getItem(storageKey) || "", config);
+        if (!saved) return;
+        showConfig(saved);
+        saveMessage.textContent = "已保存，新问题立即生效";
+      } catch (error) {
+        saveMessage.classList.add("error");
+        saveMessage.textContent = error instanceof TypeError ? "暂时无法保存，请稍后再试" : error.message;
+      } finally {
+        saveButton.disabled = false;
+      }
+    });
+
+    const storedPassword = sessionStorage.getItem(storageKey);
+    if (storedPassword) unlock(storedPassword);
+  </script>
+</body>
+</html>

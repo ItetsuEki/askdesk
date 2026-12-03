@@ -1,0 +1,23 @@
+# ============================================================
+# AskDesk 依赖清单（按课时分批装，不用一次全装）
+# 安装命令：
+#   python -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+# ============================================================
+
+# --- L1–L2：不需要任何第三方包，只用 Python 标准库 ---
+# （count.py / hello.py 只用 os、sys、pathlib）
+
+# --- L3–L4：接大模型（OpenAI 兼容协议，换 base_url 就能换厂商）---
+openai>=1.40.0
+python-dotenv>=1.0.0
+
+# --- L5：解析 PDF ---
+pypdf>=4.2.0
+
+# --- L6：向量计算（余弦相似度）---
+numpy>=1.26.0
+
+# --- L9：后端 API ---
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9
