@@ -10,7 +10,7 @@ services:
       - PORT=8000
       - DATA_DIR=/app/data
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     # docs / vectors / logs live in shared, survive redeploys
     volumes:
       - /home/ubuntu/apps/askdesk/shared/data:/app/data
