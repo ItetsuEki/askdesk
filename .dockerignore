@@ -9,3 +9,4 @@ samples
 data/logs
 data/uploads
 .env
+.env.*

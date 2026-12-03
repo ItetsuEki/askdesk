@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$SkipCheck,
     [string]$SshUser = 'ubuntu'
 )
@@ -31,23 +31,35 @@ try {
         }
     }
 
-    # 唯一临时目录避免两次本地打包互相覆盖，结束时清理。
+    # 使用独立临时目录，避免两次打包互相覆盖。
     $tempPath = Join-Path ([System.IO.Path]::GetTempPath()) ('askdesk-release-' + [guid]::NewGuid().ToString('N'))
     $temp = New-Item -ItemType Directory -Path $tempPath
     $archive = Join-Path $temp.FullName "$version.tar.gz"
     $serverScript = Join-Path $project.FullName 'deploy/server-deploy.sh'
-    # 保留 askdesk 顶层目录。口令、学习资料和运行日志留在本地。
-    $exclude = @('.git', '.venv', '.venv-clean', 'out', '__pycache__', '.env', 'docs', 'samples', 'AGENTS.md', '.vscode', '*/data/logs', '*/data/uploads') |
-        ForEach-Object { "--exclude=$_" }
+
+    # 保留 askdesk 顶层目录，口令、环境变量备份和运行日志留在本地。
+    $exclude = @(
+        '.git', '.venv', '.venv-clean', 'out', '__pycache__',
+        '.env', '.env.*', 'docs', 'samples', 'AGENTS.md', '.vscode',
+        '*/data/logs', '*/data/uploads'
+    ) | ForEach-Object { "--exclude=$_" }
+
     tar -czf $archive @exclude -C $project.Parent.FullName $project.Name
     if ($LASTEXITCODE -ne 0) { throw '打包失败，请检查 tar 是否可用和临时目录是否有足够空间。' }
+
+    # 上传前只检查文件名，发现环境变量文件就停止发布。
+    $archiveEntries = tar -tzf $archive
+    if ($LASTEXITCODE -ne 0) { throw '无法检查发布包，已停止上传。' }
+    if ($archiveEntries -match '(^|/)\.env(\.[^/]+)?(/|$)') {
+        throw '发布包包含环境变量文件，已停止上传。'
+    }
 
     ssh $remote 'mkdir -p ~/apps/askdesk'
     if ($LASTEXITCODE -ne 0) { throw '无法连接或创建部署目录，请检查 SSH 登录、网络和服务器目录权限。' }
     scp $archive $serverScript "${remote}:~/apps/askdesk/"
     if ($LASTEXITCODE -ne 0) { throw '上传失败，请检查 SSH 连接和服务器磁盘空间后重试。' }
 
-    # 实时显示服务端日志，只有服务端确认回滚成功时才报告已回滚。
+    # 只有服务端确认回滚成功时才报告已回滚。
     $rolledBack = $false
     ssh $remote "bash ~/apps/askdesk/server-deploy.sh $version" | ForEach-Object {
         Write-Host $_
@@ -66,7 +78,7 @@ try {
     Write-Host $_.Exception.Message
     exit 1
 } finally {
-    # 只删除这次创建的绝对路径下的压缩包和空目录，无需递归清理。
+    # 只删除本次创建的压缩包和空目录。
     if ($null -ne $temp) {
         Remove-Item -LiteralPath $archive -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $temp.FullName -ErrorAction SilentlyContinue
