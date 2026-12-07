@@ -1,9 +1,12 @@
 """离线验收新版接口，使用临时切块和模拟指标存储。"""
 import json
 
+import httpx
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from src import search
 from src.api import app
 from src.search import eligible, preview_blocks
 
@@ -47,3 +50,41 @@ def test_rejects_bad_date_and_unauthenticated_production(corpus, monkeypatch):
         monkeypatch.setenv("ASKDESK_PREVIEW", "0")
         assert client.post("/api/v2/chat", json={"question": "电池保修"}).status_code == 401
         assert client.post("/api/v2/index").status_code == 401
+
+
+
+def test_sync_creates_date_mapping_before_bulk(corpus, monkeypatch):
+    """验证旧映射不会复用，且空日期可以随其他块写入新版索引。"""
+    (corpus / "vectors.npy").touch()
+    (corpus / "vector_ids.json").write_text('["空日期"]', encoding="utf-8")
+    monkeypatch.setattr(search, "load_index", lambda _: (
+        np.array([[1.0, 0.0]], dtype=np.float32), ["空日期"], {"空日期": {"effective_date": ""}},
+    ))
+    index = search.index_name(corpus)
+    assert index.startswith("askdesk-v2-schema2-")
+    calls = []
+
+    def serve(request):
+        """模拟 OpenSearch 响应，同时检查索引创建和写入顺序。"""
+        calls.append(request.method)
+        if request.method == "HEAD":
+            assert request.url.path == f"/{index}"
+            return httpx.Response(404)
+        if request.method == "PUT":
+            assert request.url.path == f"/{index}"
+            mapping = json.loads(request.content)["mappings"]["properties"]
+            assert mapping["effective_date"]["type"] == "keyword"
+            assert mapping["vector"]["type"] == "knn_vector"
+            return httpx.Response(200)
+        if request.method == "POST":
+            assert request.url.path == f"/{index}/_bulk"
+            assert json.loads(request.content.splitlines()[1])["effective_date"] == ""
+            return httpx.Response(200, json={"errors": False})
+        assert request.url.path == f"/{index}/_count"
+        return httpx.Response(200, json={"count": 1})
+
+    monkeypatch.setattr(search, "engine", lambda: httpx.Client(
+        transport=httpx.MockTransport(serve), base_url="http://search",
+    ))
+    assert search.sync_index(corpus) == 1
+    assert calls == ["HEAD", "PUT", "POST", "GET"]

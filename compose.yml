@@ -4,6 +4,9 @@ services:
   api:
     build:
       context: .
+      # 仅用于构建期下载，应用口令和密钥仍从服务器的环境文件读取。
+      args:
+        PIP_INDEX_URL: ${ASKDESK_PIP_INDEX_URL:-https://pypi.org/simple}
     env_file: ${ASKDESK_ENV_FILE:-./.env}
     environment:
       ASKDESK_SEARCH_URL: http://search:9200

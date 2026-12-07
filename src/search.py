@@ -33,11 +33,12 @@ def preview_blocks(data: Path, query: str, category: str, as_of: str) -> list[di
 
 
 def index_name(data: Path) -> str:
-    """根据实际数据内容决定索引名，避免用已过时的搜索索引回答。"""
+    """根据映射版本和数据内容决定索引名。"""
     digest = hashlib.sha256()
     for name in ("chunks/struct.jsonl", "vectors.npy", "vector_ids.json"):
         digest.update((data / name).read_bytes())
-    return "askdesk-v2-" + digest.hexdigest()[:20]
+    # 新映射单独命名，避免继续用自动推断成 date 的旧索引。
+    return "askdesk-v2-schema2-" + digest.hexdigest()[:20]
 
 
 def sync_index(data: Path) -> int:
@@ -47,10 +48,15 @@ def sync_index(data: Path) -> int:
     if index_name(data) != index:
         raise ValueError("本地索引刚刚发生变化，请重新同步。")
     with engine() as client:
-        if client.head(f"/{index}/_mapping").status_code == 404:
+        # HEAD /{index} 只检查索引是否存在，404 时先创建映射再批量写入。
+        exists = client.head(f"/{index}")
+        if exists.status_code != 404:
+            exists.raise_for_status()
+        else:
             schema = {"settings": {"index.knn": True, "number_of_replicas": 0}, "mappings": {"properties": {
                 "text": {"type": "text", "analyzer": "cjk"},
                 "category": {"type": "keyword"},
+                # 按 YYYY-MM-DD 比较时字符串顺序等于日期顺序，也允许未知日期为空。
                 "effective_date": {"type": "keyword"},
                 "vector": {"type": "knn_vector", "dimension": vectors.shape[1], "method": {
                     "name": "hnsw", "engine": "lucene", "space_type": "cosinesimil"}},
