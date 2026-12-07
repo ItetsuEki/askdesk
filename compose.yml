@@ -1,0 +1,44 @@
+# 保留已部署的 Compose 项目名，更新后继续使用原来的数据卷。
+name: askdesk-v2
+services:
+  api:
+    build:
+      context: .
+    env_file: ${ASKDESK_ENV_FILE:-./.env}
+    environment:
+      ASKDESK_SEARCH_URL: http://search:9200
+      ASKDESK_DATABASE_URL: postgresql://askdesk:${ASKDESK_DB_PASSWORD:-local-dev-only}@db:5432/askdesk
+      ASKDESK_PREVIEW: "0"
+      DATA_DIR: /app/data
+    volumes:
+      - "${ASKDESK_DATA_DIRECTORY:-./data}:/app/data"
+    depends_on:
+      - db
+      - search
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: askdesk
+      POSTGRES_USER: askdesk
+      POSTGRES_PASSWORD: ${ASKDESK_DB_PASSWORD:-local-dev-only}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+  search:
+    image: opensearchproject/opensearch:2.19.5
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    volumes:
+      - search-data:/usr/share/opensearch/data
+  ui:
+    build:
+      context: ./ui
+    ports:
+      - "127.0.0.1:${ASKDESK_UI_PORT:-5173}:80"
+    depends_on:
+      - api
+volumes:
+  db-data:
+  search-data:

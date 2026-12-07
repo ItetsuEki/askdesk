@@ -10,3 +10,6 @@ data/logs
 data/uploads
 .env
 .env.*
+**/node_modules
+**/.local
+**/dist

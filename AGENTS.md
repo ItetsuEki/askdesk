@@ -47,9 +47,11 @@
 askdesk/
 ├── AGENTS.md              本文件（协作规则）
 ├── README.md              项目说明
-├── Dockerfile             docker-compose.yml
+├── Dockerfile             FastAPI 镜像
+├── compose.yml            完整服务编排
+├── ui/                    React 检索诊断界面
 ├── src/                   业务代码
-│   ├── api.py             FastAPI 接口（/healthz、/api/chat、/api/documents）
+│   ├── api.py             FastAPI 接口（/healthz、/api/v2/chat、/api/documents）
 │   ├── rag_answer.py      检索 + 生成 + 引用（CLI 与 API 共用）
 │   ├── embed.py           向量化 + 缓存
 │   ├── chunk_struct.py    按文档结构切块
@@ -89,7 +91,7 @@ askdesk/
 3. **端口读 `PORT`**，默认 8000
 4. **数据目录读 `DATA_DIR`**，默认 `./data`，方便容器挂载
 5. **依赖写进 `requirements.txt`**
-6. **单命令启动**：`python -m uvicorn src.api:app --host 0.0.0.0 --port $PORT`
+6. **单命令启动**：`本地 python -m src.run_local；服务器 docker compose up -d`
 7. **必须有 `/healthz`** 返回 `{"ok": true}`
 8. **不依赖 Windows 特性**：不调 `chcp`、不用反斜杠拼路径、编码一律 utf-8
 

@@ -25,7 +25,7 @@ DEFAULTS = {
     "use_hybrid": False, "hybrid_weight": 0.7, "use_date_filter": False, "as_of_date": "",
 }
 ADMIN_CONFIG_PATH = "/api/admin/config"
-CHAT_PATHS = {"/api/chat", "/api/chat/sync"}
+CHAT_PATHS = {"/api/v2/chat"}
 ADMIN_ERRORS = {
     "k": "k 必须是 1-10 的整数",
     "min_score": "阈值必须在 0-1 之间",
@@ -68,13 +68,6 @@ class AdminConfig(BaseModel):
         except ValueError:
             pass
         raise ValueError(ADMIN_ERRORS["as_of_date"])
-
-
-class ChatBody(BaseModel):
-    """校验问答字段；保留旧客户端的 k 字段兼容性。"""
-
-    question: str = Field(min_length=1)
-    k: int = Field(default=DEFAULTS["k"], ge=1)
 
 
 def config_path() -> Path:

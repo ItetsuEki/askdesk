@@ -25,6 +25,8 @@ venv/
 data/logs/*
 
 .venv-clean/
+/.local/
+/.pytest_cache/
 
 # release artifacts
 *.tgz

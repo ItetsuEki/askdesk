@@ -1,213 +1,236 @@
-"""AskDesk 的健康检查、流式问答和同步问答接口。"""
+"""挂载新版流式问答和诊断接口，复用原有鉴权与提示词。"""
 import json
 import os
-import sys
-from collections import Counter, deque
-from datetime import datetime, timezone
-from hmac import compare_digest
-from threading import Lock
-from time import monotonic, perf_counter
-import uvicorn
-from fastapi import FastAPI, HTTPException, Request, Security, UploadFile
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from fastapi.security import APIKeyHeader
+from datetime import date
+from pathlib import Path
+from time import perf_counter
+from uuid import uuid4
+
+import httpx
+from fastapi import Header, HTTPException, Request
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from openai import APIError, APITimeoutError
-if not __package__:
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))  # 直接执行脚本时也能从项目根导入 src。
-from src.build_index import DocumentError, list_documents, rebuild_all
-from src.config import ADMIN_CONFIG_PATH, CHAT_PATHS, AdminConfig, BodyRoute, ChatBody, admin_key, invalid_body, load_config, save_config, verify_admin
-from src.embed import read_chunks
-from src.llm import ROOT, load_env
-from src.rag_answer import REFUSAL, answer_stream
-load_env(ROOT / ".env")
-api_key_header = APIKeyHeader(name="X-App-Password", auto_error=False)  # 声明 Swagger 口令，实际校验仍由中间件完成。
-_recent, _counts = deque(), Counter()
-_limit_lock, _log_lock = Lock(), Lock()  # Lock() 防止并发线程同时修改计数或写日志。
-def allow_request(ip: str) -> bool:
-    """滑动窗口内同一 IP 最多放行五次，返回本次是否放行。"""
-    with _limit_lock:
-        now = monotonic()  # monotonic() 不受系统时间调整影响，适合计算 60 秒窗口。
-        while _recent and now - _recent[0][0] >= 60:
-            _, expired_ip = _recent.popleft()  # popleft() 移除最早的一次放行记录。
-            _counts[expired_ip] -= 1
-            if not _counts[expired_ip]:
-                del _counts[expired_ip]
-        if _counts[ip] >= 5:
-            return False
-        _counts[ip] += 1
-        _recent.append((now, ip))
-        return True
-def error_detail(error: BaseException) -> tuple[int, str]:
-    """将内部异常转换为状态码和可公开提示。"""
-    if isinstance(error, DocumentError):
-        return error.status, str(error)
-    if isinstance(error, APIError):
-        return (504, "问答请求超时，请稍后重试。") if isinstance(error, APITimeoutError) else (502, "上游问答服务暂时不可用，请稍后重试。")
-    return 500, "问答服务暂时无法完成请求，请稍后重试。"
-def append_log(entry: dict) -> None:
-    """按 UTF-8 追加单行请求日志，返回 None。"""
-    target = ROOT / os.getenv("DATA_DIR", "data") / "logs" / "api.jsonl"  # getenv() 读取环境配置。
-    try:
-        with _log_lock:
-            target.parent.mkdir(parents=True, exist_ok=True)  # mkdir() 创建日志目录。
-            with target.open("a", encoding="utf-8") as log:  # open() 的 a 模式保留已有日志。
-                log.write(json.dumps(entry, ensure_ascii=False) + "\n")  # dumps() 序列化并转义换行。
-    except OSError:
-        print("请求日志写入失败，请检查数据目录权限。", file=sys.stderr)
-def password_matches(key: str | None, expected: str) -> bool:
-    """只有非空的配置口令与请求口令一致时返回 True。"""
-    # compare_digest() 对 UTF-8 字节做恒定时间比较，支持中文口令。
-    return key is not None and bool(expected) and compare_digest(key.encode("utf-8"), expected.encode("utf-8"))
-def request_audit(app):
-    """返回负责鉴权、限流和请求日志的 ASGI 中间件。"""
-    async def handle(scope, receive, send):
-        """处理 HTTP 请求并记录最终发出的状态，其他协议透传。"""
-        if scope["type"] != "http":
-            return await app(scope, receive, send)
-        request = Request(scope)  # Request() 包装请求元数据，这里无需提前读取请求体。
-        ip = request.client.host if request.client else "unknown"
-        started = perf_counter()  # perf_counter() 计量从进入到响应结束的耗时。
-        entry = dict(ts=datetime.now(timezone.utc).isoformat(), ip=ip, question="", refused=False, latency_ms=0, tokens_in=0, tokens_out=0, status=None)
-        request.state.audit = entry
-        async def capture(message):
-            """捕获 HTTP 状态并将响应消息继续发送。"""
-            if message["type"] == "http.response.start":
-                entry["status"] = message["status"]
-            await send(message)
+from starlette.routing import Route
+from pydantic import BaseModel, Field, field_validator
+
+from src.web_app import allow_request, app, password_matches, sse_line
+from src.config import load_config, verify_admin
+from src.llm import ROOT, make_client, require_setting
+from src.retrieve import search as local_search
+from src.rag_answer import REFUSAL, build_messages, _citation_numbers, _reply_events
+
+from src.search import load_blocks, preview_blocks, retrieve, sync_index
+
+
+def data_directory() -> Path:
+    """读取实际数据目录供新版与旧版共用。"""
+    return ROOT / os.getenv("DATA_DIR", "data")
+
+
+def preview_mode() -> bool:
+    """只有显式开启才允许无口令的离线样例模式。"""
+    return os.getenv("ASKDESK_PREVIEW") == "1"
+
+
+class Question(BaseModel):
+    """约束问题和可选的分类、生效日期。"""
+
+    question: str = Field(min_length=1, max_length=500)
+    category: str = Field(default="", max_length=50)
+    as_of: str = ""
+
+    @field_validator("as_of")
+    @classmethod
+    def date_format(cls, value: str) -> str:
+        """验证日期或返回空字符串，日期字段用于比较政策版本。"""
+        if value and date.fromisoformat(value).isoformat() != value:
+            raise ValueError("日期格式应为 YYYY-MM-DD")
+        return value
+
+
+def record_run(entry: dict) -> None:
+    """写入仅含指标的诊断记录；数据库或追踪暂不可用时保留已经生成的回答。"""
+    dsn = os.getenv("ASKDESK_DATABASE_URL")
+    if dsn:
         try:
-            path = request.url.path
-            is_chat = request.method == "POST" and path in CHAT_PATHS
-            is_documents = path == "/api/documents" or path.startswith("/api/documents/")
-            if is_chat or is_documents:
-                app_ok = password_matches(request.headers.get("X-App-Password"), os.getenv("APP_PASSWORD", "askdesk2026"))
-                # 管理员口令只扩展文档接口，问答仍要求访客口令。
-                admin_ok = is_documents and password_matches(
-                    request.headers.get("X-Admin-Password"), os.getenv("ADMIN_PASSWORD", "admin-change-me")
-                )
-                if not (app_ok or admin_ok):
-                    return await JSONResponse({"detail": "口令不正确"}, status_code=401)(scope, receive, capture)
-                if is_chat and path == "/api/chat" and not allow_request(ip):
-                    return await JSONResponse({"detail": "请求过于频繁，请稍后再试"}, status_code=429)(scope, receive, capture)
-            await app(scope, receive, capture)
-        except (Exception, SystemExit) as error:
-            if entry["status"] is None:
-                status, detail = error_detail(error)
-                await JSONResponse({"detail": detail}, status_code=status)(scope, receive, capture)
-        finally:
-            entry["latency_ms"] = round((perf_counter() - started) * 1000)
-            entry["status"] = entry["status"] or 500
-            append_log(entry)
-    return handle
-enable_docs = os.getenv("ENABLE_DOCS", "0") == "1"  # 生产默认关闭文档，减少公开暴露的接口结构和调试入口。
-app = FastAPI(title="AskDesk API", version="0.1.0", description="售后知识库问答接口：检索 + 生成 + 引用", redirect_slashes=False,
-              docs_url="/docs" if enable_docs else None, redoc_url="/redoc" if enable_docs else None,
-              openapi_url="/openapi.json" if enable_docs else None)
-app.router.route_class = BodyRoute
-app.add_exception_handler(RequestValidationError, invalid_body)  # add_exception_handler() 注册中文校验响应。
-app.add_exception_handler(422, invalid_body)
-app.add_middleware(request_audit)  # add_middleware() 将请求审计包在应用外层。
-app.mount("/static", StaticFiles(directory=ROOT / "web"), name="static")  # StaticFiles() 提供同源静态文件。
-@app.get("/", include_in_schema=False)
-def homepage() -> FileResponse:
-    """返回聊天页面的 HTML 入口。"""
-    return FileResponse(ROOT / "web" / "index.html")  # FileResponse() 按文件类型发送 HTML。
-@app.get("/admin", include_in_schema=False)
-def admin_page() -> FileResponse:
-    """返回由管理员口令保护配置操作的管理页面。"""
-    return FileResponse(ROOT / "web" / "admin.html")
-@app.get(ADMIN_CONFIG_PATH)
-def get_admin_config(key: str | None = Security(admin_key)) -> dict:
-    """验证管理员口令后返回完整配置。"""
-    verify_admin(key)
-    return load_config()
-@app.put(ADMIN_CONFIG_PATH, dependencies=[Security(admin_key)])
-def put_admin_config(body: AdminConfig) -> dict:
-    """保存通过校验的配置并完整返回；口令由 BodyRoute 先校验。"""
-    cfg = body.model_dump()  # model_dump() 把校验后的模型转回字典。
-    save_config(cfg)
-    return cfg
-@app.get("/healthz")
-def healthz() -> dict:
-    """返回无需鉴权的健康状态和版本。"""
-    return {"ok": True, "version": "0.1.0"}
-@app.post("/api/documents", dependencies=[Security(admin_key)])
-def upload_document(file: UploadFile, key: str | None = Security(api_key_header)) -> dict:
-    """保存表单文件并全量更新索引，返回该文档和全库的块数。"""
-    return rebuild_all(name=file.filename or "", upload=file.file)
-@app.get("/api/documents", dependencies=[Security(admin_key)])
-def documents(key: str | None = Security(api_key_header)) -> list[dict]:
-    """返回原始文档与索引中的块数。"""
-    return list_documents()
-@app.delete("/api/documents/{name:path}", dependencies=[Security(admin_key)])
-def delete_document(name: str, key: str | None = Security(api_key_header)) -> dict:
-    """校验文件名，删除文档并全量更新索引。"""
-    return rebuild_all(name=name)
-def tracked_events(body: ChatBody, entry: dict):
-    """转发问答事件，同时把拒答标记和最终用量写入本次请求日志。"""
-    if not body.question.strip():
-        raise HTTPException(422, "question 不能为空。")
-    cfg = load_config()  # 每次问答读同一份参数快照，保存后下一题立即生效。
+            import psycopg
+            with psycopg.connect(dsn, connect_timeout=3) as conn:
+                conn.execute("CREATE TABLE IF NOT EXISTS askdesk_runs (id uuid PRIMARY KEY, created_at timestamptz DEFAULT now(), metrics jsonb NOT NULL)")
+                conn.execute("INSERT INTO askdesk_runs (id, metrics) VALUES (%s, %s::jsonb)", (entry["id"], json.dumps(entry)))
+        except Exception:
+            print("AskDesk：指标没能写入 PostgreSQL。")
+    if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
+        try:
+            from langfuse import get_client
+            with get_client().start_as_current_observation(as_type="span", name="askdesk-answer") as span:
+                span.update(output=entry)
+        except Exception:
+            print("AskDesk：指标没能写入 Langfuse。")
+
+
+@app.get("/api/v2/mode")
+def mode() -> dict:
+    """告诉前端本次是离线预览还是真实模型。"""
+    return {"preview": preview_mode(), "search_sync": bool(os.getenv("ASKDESK_SEARCH_URL")),
+            "diagnostics": bool(os.getenv("ASKDESK_DATABASE_URL"))}
+
+
+@app.get("/api/v2/access")
+def visitor_access(x_app_password: str | None = Header(None)) -> dict:
+    """仅校验新版问答所用的访客口令，不需要扫描知识库。"""
+    if not password_matches(x_app_password, os.getenv("APP_PASSWORD", "")):
+        raise HTTPException(401, "访问口令不正确。")
+    return {"ok": True}
+
+
+def customer_script(_request) -> Response:
+    """返回原版交互脚本，并注入新版接口地址和离线模式标记。"""
+    settings = {"endpoint": "/api/v2/chat", "access": "/api/v2/access",
+                "storageKey": "askdesk-v2-modal-password", "preview": preview_mode()}
+    source = (ROOT / "web/chat.js").read_text(encoding="utf-8")
+    return Response("window.askdeskChat = " + json.dumps(settings) + ";\n" + source,
+                    media_type="application/javascript", headers={"Cache-Control": "no-store"})
+
+
+# 精确路径放在旧 /static 目录前面，其他静态资源仍由旧路由处理。
+app.router.routes.insert(0, Route("/static/chat.js", customer_script))
+
+
+@app.post("/api/v2/index")
+def refresh_index(x_admin_password: str | None = Header(None)) -> dict:
+    """将现有索引同步到 OpenSearch，更新文档后需再同步一次。"""
+    verify_admin(x_admin_password)
+    if not os.getenv("ASKDESK_SEARCH_URL"):
+        raise HTTPException(409, "当前使用本地索引，不需要同步 OpenSearch。")
+    try:
+        return {"count": sync_index(data_directory())}
+    except (OSError, ValueError, KeyError, httpx.HTTPError) as exc:
+        raise HTTPException(503, "索引同步失败，请检查本地索引和 OpenSearch。") from exc
+
+
+@app.get("/api/v2/runs")
+def runs(x_admin_password: str | None = Header(None)) -> dict:
+    """返回最近 20 条匿名的诊断指标。"""
+    verify_admin(x_admin_password)
+    dsn = os.getenv("ASKDESK_DATABASE_URL")
+    if not dsn:
+        return {"enabled": False, "runs": []}
+    try:
+        import psycopg
+        with psycopg.connect(dsn, connect_timeout=3) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS askdesk_runs (id uuid PRIMARY KEY, created_at timestamptz DEFAULT now(), metrics jsonb NOT NULL)")
+            rows = conn.execute("SELECT metrics FROM askdesk_runs ORDER BY created_at DESC LIMIT 20").fetchall()
+    except Exception as exc:
+        raise HTTPException(503, "暂时无法读取诊断记录。") from exc
+    return {"enabled": True, "runs": [row[0] for row in rows]}
+
+
+def find_blocks(body: Question, query: str, cfg: dict) -> tuple[list[dict], str]:
+    """用问答当前启用的检索流程找资料，返回过阈值的原文和检索模式。"""
+    data = data_directory()
+    as_of = body.as_of or (cfg["as_of_date"] if cfg["use_date_filter"] else "")
+    if preview_mode():
+        return preview_blocks(data, query, body.category, as_of), "离线关键词预览"
+    if os.getenv("ASKDESK_RETRIEVAL") == "local":
+        hits = local_search(query, k=cfg["k"], min_score=cfg["min_score"], category=body.category,
+                            use_hybrid=cfg["use_hybrid"], hybrid_weight=cfg["hybrid_weight"],
+                            use_date_filter=bool(as_of), as_of_date=as_of)
+        metadata = {block["id"]: block for block in load_blocks(data)} if hits else {}
+        return [{**metadata.get(row["chunk_id"], {}), **row, "id": row["chunk_id"]} for row in hits], (
+            "本地向量与关键词混合检索" if cfg["use_hybrid"] else "本地向量检索"
+        )
+    hits = retrieve(data, query, body.category, as_of, cfg["k"])
+    # 重排序和旧版余弦使用各自的阈值。
+    threshold = float(os.getenv("ASKDESK_RERANK_THRESHOLD", "0.35"))
+    return [row for row in hits if row["score"] >= threshold], "OpenSearch 双路检索与重排序"
+
+
+@app.post("/api/v2/diagnose")
+def diagnose_search(body: Question, x_admin_password: str | None = Header(None)) -> dict:
+    """管理员用当前检索配置查看命中原文，不执行答案生成。"""
+    verify_admin(x_admin_password)
+    cfg = load_config()
+    query = body.question.strip()
     limit = cfg["max_question_chars"]
-    if len(body.question.strip()) > limit:
-        raise HTTPException(400, f"问题过长，请精简到 {limit} 字以内")
-    entry["question"] = body.question
-    # 两种问答共用同一份配置快照，整轮使用保存时选定的评分和日期规则。
-    events = answer_stream(
-        body.question, k=cfg["k"], min_score=cfg["min_score"],
-        use_hybrid=cfg["use_hybrid"], hybrid_weight=cfg["hybrid_weight"],
-        use_date_filter=cfg["use_date_filter"], as_of_date=cfg["as_of_date"],
-    )
+    if not query or len(query) > limit:
+        raise HTTPException(400, f"请输入 1–{limit} 个字符。")
     try:
-        while True:
-            try:
-                event = next(events)  # next() 推进生成器，StopIteration.value 带回可选的用量。
-            except StopIteration as end:
-                entry["tokens_in"], entry["tokens_out"] = (end.value or {}).get("tokens") or (0, 0)
-                return
-            if event["type"] in {"done", "refused"}:
-                entry["refused"] = event.get("refused", True)
-            yield event
-    except (Exception, SystemExit) as error:
-        raise HTTPException(*error_detail(error)) from None
-    finally:
-        events.close()  # close() 在客户端提前退出时关闭底层生成器。
-def sse_line(event: dict) -> str:
-    """把一个事件编码成一条以空行终止的 SSE 消息。"""
-    return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-@app.post("/api/chat")
-def chat(body: ChatBody, request: Request, key: str | None = Security(api_key_header)) -> StreamingResponse:
-    """先取检索事件，再逐条发送 SSE；开始后用错误事件报告生成失败。"""
-    events = tracked_events(body, request.state.audit)
-    first = next(events)
-    def send_events():
-        """编码已取到的事件并继续读取，结束或断开时关闭连接。"""
-        try:
-            yield sse_line(first)
-            for event in events:
-                yield sse_line(event)
-        except HTTPException as error:
-            yield sse_line({"type": "error", "detail": error.detail})
-        finally:
-            events.close()
-    return StreamingResponse(send_events(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-@app.post("/api/chat/sync")
-def chat_sync(body: ChatBody, request: Request, key: str | None = Security(api_key_header)) -> dict:
-    """消费同一条事件流，返回完整答案、来源和检索明细。"""
+        started = perf_counter()
+        blocks, mode = find_blocks(body, query, cfg)
+        return {"mode": mode, "elapsed_ms": round((perf_counter() - started) * 1000), "results": [
+            {"id": row["id"], "doc": row["doc"], "text": row["text"], "score": row["score"],
+             "effective_date": row.get("effective_date", "")} for row in blocks
+        ]}
+    except (Exception, SystemExit) as exc:
+        raise HTTPException(503, "检索失败，请检查知识库索引和当前模式的向量服务配置。") from exc
+
+
+@app.post("/api/v2/chat")
+def ask(body: Question, request: Request, x_app_password: str | None = Header(None)) -> StreamingResponse:
+    """根据模式检索，在 SSE 中返回答案、引用和本次耗时。"""
+    preview = preview_mode()
+    if not preview and not password_matches(x_app_password, os.getenv("APP_PASSWORD", "")):
+        raise HTTPException(401, "访问口令不正确。")
+    if not preview and not allow_request(request.client.host if request.client else "unknown"):
+        raise HTTPException(429, "请求过于频繁，请稍后再试。")
+    cfg = load_config()
+    query = body.question.strip()
+    if not query or len(query) > cfg["max_question_chars"]:
+        raise HTTPException(400, f"请输入 1–{cfg['max_question_chars']} 个字符。")
     started = perf_counter()
-    result = {"retrieved": [], "answer": REFUSAL, "citations": [], "refused": True}
-    for event in tracked_events(body, request.state.audit):
-        if event["type"] == "start":
-            blocks = event["retrieved"]
-            # 用块 ID 找原文，只在同步响应添加前 120 个字符。
-            path = ROOT / os.getenv("DATA_DIR", "data") / "chunks" / "struct.jsonl"
-            texts = read_chunks(path) if blocks else {}
-            result["retrieved"] = [{**block, "text_preview": texts.get(block["chunk_id"], "")[:120]} for block in blocks]
-        elif event["type"] == "done":
-            result.update({key: value for key, value in event.items() if key != "type"})
-    result.setdefault("latency_ms", round((perf_counter() - started) * 1000))
-    return result
-if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "8000")))  # run() 在配置端口启动服务。
+
+    def events():
+        """逐条生成 SSE 帧；遇到上游错误返回可理解的错误消息。"""
+        tokens = None
+        first_ms = None
+        try:
+            selected, _ = find_blocks(body, query, cfg)
+            blocks = [dict(row, chunk_id=row["id"]) for row in selected]
+            yield sse_line({"type": "start", "retrieved": []})
+            if not blocks:
+                answer = REFUSAL
+            elif preview:
+                answer = "以下是离线检索到的资料片段。[1]"
+                first_ms = round((perf_counter() - started) * 1000)
+                yield sse_line({"type": "delta", "text": answer})
+            else:
+                with make_client() as client:
+                    headings = {row["id"]: row.get("heading", "") for row in blocks}
+                    upstream = _reply_events(client, require_setting("CHAT_MODEL"), build_messages(query, blocks, headings))
+                    while True:
+                        try:
+                            event = next(upstream)
+                        except StopIteration as stopped:
+                            answer, tokens = stopped.value
+                            break
+                        if first_ms is None:
+                            first_ms = round((perf_counter() - started) * 1000)
+                        yield sse_line(event)
+            citations = [dict(n=i, chunk_id=blocks[i - 1]["id"], doc=blocks[i - 1]["doc"],
+                              text=blocks[i - 1]["text"], text_preview=blocks[i - 1]["text"], effective_date=blocks[i - 1].get("effective_date", ""))
+                         for i in sorted(set(_citation_numbers(answer))) if 1 <= i <= len(blocks)]
+            metrics = {"id": str(uuid4()), "chunks": len(blocks), "citations": len(citations),
+                       "first_ms": first_ms, "total_ms": round((perf_counter() - started) * 1000),
+                       "tokens": tokens, "refused": not blocks or "转人工" in answer, "preview": preview}
+            yield sse_line({"type": "done", "answer": answer, "citations": citations, "metrics": metrics, "refused": metrics["refused"]})
+            if not preview:
+                record_run(metrics)
+        except (KeyboardInterrupt, GeneratorExit):
+            raise
+        except (Exception, SystemExit):
+            # 原始异常可能含请求地址或认证信息，只向前端返回操作提示。
+            yield sse_line({"type": "error", "detail": "问答失败，请检查索引同步状态和模型配置。"})
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"})
+
+
+UI_DIST = ROOT / "ui" / "dist"
+# 本地由 FastAPI 提供已构建的诊断页，容器部署由前端 Nginx 提供同一路径。
+if (UI_DIST / "index.html").is_file():
+    app.mount("/assets", StaticFiles(directory=UI_DIST / "assets"), name="diagnostic-assets")
+
+    @app.get("/diagnostics", include_in_schema=False)
+    def diagnostics_page() -> FileResponse:
+        """返回本地构建后的 React 检索诊断页面。"""
+        return FileResponse(UI_DIST / "index.html")

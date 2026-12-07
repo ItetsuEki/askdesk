@@ -9,7 +9,9 @@ const passwordForm = document.querySelector('#password-form');
 const passwordButton = passwordForm.querySelector('button[type="submit"]');
 const passwordInput = document.querySelector('#password');
 const passwordError = document.querySelector('#password-error');
-const storageKey = 'askdesk-app-password';
+// 新旧版共用原页面和交互。问答 API 使用新版接口，口令单独记忆以免沿用旧值。
+const chatSettings = window.askdeskChat || {};
+const storageKey = chatSettings.storageKey || 'askdesk-app-password';
 let pending = null;
 let busy = false;
 let followScroll = true;
@@ -191,14 +193,14 @@ async function showResponseError(response) {
 async function sendPending() {
   if (!pending || busy) return;
   const password = readPassword();
-  if (!password) { discardPending(); return; }
+  if (!password && !chatSettings.preview) { discardPending(); return; }
   const { question } = pending;
   let { bubble } = pending;
   busy = true;
   showLoading(bubble);
   scrollDown(true);
   try {
-    const response = await fetch('/api/chat', {
+    const response = await fetch(chatSettings.endpoint || '/api/v2/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream', 'X-App-Password': password },
       body: JSON.stringify({ question, k: 6 })
@@ -292,7 +294,7 @@ passwordForm.addEventListener('submit', async event => {
   passwordButton.textContent = '验证中…';
   passwordError.textContent = '';
   try {
-    const response = await fetch('/api/documents', {
+    const response = await fetch(chatSettings.access || '/api/v2/access', {
       method: 'GET', headers: { 'X-App-Password': candidate }
     });
     if (response.status === 401) {
@@ -318,4 +320,4 @@ passwordForm.addEventListener('submit', async event => {
 });
 dialog.addEventListener('cancel', event => event.preventDefault());
 updateControls();
-if (!readPassword()) openPassword();
+if (!chatSettings.preview && !readPassword()) openPassword();
