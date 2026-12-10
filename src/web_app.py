@@ -5,11 +5,12 @@ import sys
 from collections import Counter, deque
 from datetime import datetime, timezone
 from hmac import compare_digest
+from html import escape
 from threading import Lock
 from time import monotonic, perf_counter
 from fastapi import FastAPI, Request, Security, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.security import APIKeyHeader
 from fastapi.staticfiles import StaticFiles
 from openai import APIError, APITimeoutError
@@ -104,9 +105,18 @@ app.add_exception_handler(422, invalid_body)
 app.add_middleware(request_audit)  # add_middleware() 将请求审计包在应用外层。
 app.mount("/static", StaticFiles(directory=ROOT / "web"), name="static")  # StaticFiles() 提供同源静态文件。
 @app.get("/", include_in_schema=False)
-def homepage() -> FileResponse:
-    """返回聊天页面的 HTML 入口。"""
-    return FileResponse(ROOT / "web" / "index.html")  # FileResponse() 按文件类型发送 HTML。
+def homepage() -> HTMLResponse:
+    """返回聊天首页，配置了备案号时在底部显示查询链接。"""
+    page = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    number = os.getenv("ASKDESK_ICP_NUMBER", "").strip()
+    if number:
+        # escape() 将配置值作为纯文本插入，避免其中的符号被解释为 HTML。
+        footer = (
+            '<footer class="site-footer"><a href="https://beian.miit.gov.cn/" '
+            f'target="_blank" rel="noopener noreferrer">{escape(number)}</a></footer>'
+        )
+        page = page.replace("<!-- ASKDESK_ICP_FOOTER -->", footer, 1)
+    return HTMLResponse(page)
 @app.get("/admin", include_in_schema=False)
 def admin_page() -> FileResponse:
     """返回由管理员口令保护配置操作的管理页面。"""
